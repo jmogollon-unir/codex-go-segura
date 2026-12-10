@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -109,6 +110,77 @@ func TestCSRFMiddlewareRejectsMissingAndAcceptsMatchingToken(t *testing.T) {
 	protected.ServeHTTP(good, goodReq)
 	if good.Code != 204 {
 		t.Fatalf("matching token rejected: %d", good.Code)
+	}
+}
+
+func TestTicketFiltersAreRejectedAndPanelEscapesTicketContent(t *testing.T) {
+	authHandler := testHandler(t)
+	ctx := context.Background()
+	auth := authHandler.Service.(*services.Auth)
+	ticketRepo := repositories.Tickets{DB: auth.Repo.DB}
+	if e := ticketRepo.Init(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e := auth.BootstrapGlobalAdmin(ctx, "root@example.com", "Root", "GlobalPass8!"); e != nil {
+		t.Fatal(e)
+	}
+	root, _, e := auth.Repo.Credential(ctx, "root@example.com")
+	if e != nil {
+		t.Fatal(e)
+	}
+	org, e := auth.CreateOrganization(ctx, root, "Web Org")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = auth.Register(ctx, "panel@example.com", "Panel", "GoodPassword7!"); e != nil {
+		t.Fatal(e)
+	}
+	var id int64
+	if e = auth.Repo.DB.QueryRow(`SELECT id FROM users WHERE email=?`, "panel@example.com").Scan(&id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = auth.Repo.DB.Exec(`UPDATE users SET organization_id=? WHERE id=?`, org.ID, id); e != nil {
+		t.Fatal(e)
+	}
+	actor, _, e := auth.Repo.Credential(ctx, "panel@example.com")
+	if e != nil {
+		t.Fatal(e)
+	}
+	ticketService := services.TicketService{Tickets: ticketRepo, Auth: auth.Repo}
+	_, e = ticketService.Create(ctx, actor, nil, models.Ticket{Title: "<script>alert(1)</script>", Description: "<img src=x onerror=alert(1)>", Priority: "high", Category: "web"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, token, _, e := auth.Login(ctx, actor.Email, "GoodPassword7!", "198.51.100.10")
+	if e != nil {
+		t.Fatal(e)
+	}
+	tmpl, e := template.ParseGlob("../templates/*.html")
+	if e != nil {
+		t.Fatal(e)
+	}
+	th := TicketHandler{Service: ticketService, Auth: authHandler, Templates: tmpl}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/tickets", th.List)
+	mux.HandleFunc("GET /app/tickets", th.WebList)
+	for _, query := range []string{"page_size=101", "sort=title%3BDROP+TABLE+tickets", "dir=sideways"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tickets?"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != 400 {
+			t.Fatalf("invalid filter %q accepted: %d %s", query, rr.Code, rr.Body.String())
+		}
+	}
+	web := httptest.NewRequest(http.MethodGet, "/app/tickets", nil)
+	web.AddCookie(&http.Cookie{Name: "ticketflow_session", Value: token})
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, web)
+	if rr.Code != 200 {
+		t.Fatalf("panel response: %d %s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "<script>alert(1)</script>") || !strings.Contains(rr.Body.String(), "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Fatalf("ticket content was not HTML escaped: %s", rr.Body.String())
 	}
 }
 func TestPanelLoginCookieSecurity(t *testing.T) {

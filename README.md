@@ -52,7 +52,19 @@ API REST en `/api/v1`:
 
 Los endpoints autenticados aceptan `Authorization: Bearer <access_token>`. Los roles son `global_admin`, `organization_admin`, `support_agent` y `customer`. El registro público crea clientes sin organización; un administrador global inicial se provisiona mediante las variables de entorno `BOOTSTRAP_ADMIN_*`. Los administradores de organización solo pueden consultar y gestionar miembros de su propia organización; una discrepancia de pertenencia responde 404.
 
-Panel SSR: `/app/register`, `/app/login`, `/app/recovery`, `/app/reset`, `/app/users` y `/app/accept-invitation`. El inicio de sesión del panel establece la cookie `HttpOnly`, `Secure` configurable y `SameSite=Lax`. Los POST bajo `/app/` validan un token CSRF de doble envío con comparación en tiempo constante; los formularios del panel envían el token en `X-CSRF-Token`.
+Gestión de tickets en `/api/v1/tickets`:
+
+- `POST /tickets`: crea ticket. Acepta título, descripción, prioridad, categoría, etiquetas y, para el administrador global, `organization_id`.
+- `GET /tickets` y `GET /tickets/{ticketID}`: lista y consulta tickets.
+- `PATCH /tickets/{ticketID}`: actualiza título, descripción, prioridad, categoría y etiquetas.
+- `PATCH /tickets/{ticketID}/status`: `{ "status" }`.
+- `PATCH /tickets/{ticketID}/assignment`: `{ "agent_id" }`; envía `null` para quitar la asignación.
+- `DELETE /tickets/{ticketID}`: elimina un ticket; solo administradores.
+- `GET /tickets/stats/status`: cuenta tickets por estado.
+
+El listado acepta `q`, `status`, `priority`, `category`, `tag`, `agent_id`, `from`, `to`, `sort`, `dir`, `page` y `page_size` (también `limit`), combinables. Los estados son `open`, `in_progress`, `on_hold`, `resolved` y `closed`; las prioridades son `low`, `medium`, `high` y `urgent`. `sort` se valida contra columnas permitidas, `dir` acepta `asc` o `desc`, y el tamaño de página no puede superar 100. Clientes solo ven sus propios tickets; agentes y administradores de organización ven los tickets de su organización; el administrador global puede ver todos o filtrar por `organization_id`.
+
+Panel SSR: `/app/register`, `/app/login`, `/app/recovery`, `/app/reset`, `/app/users`, `/app/accept-invitation` y `/app/tickets` (crear en `/app/tickets/new`, editar en `/app/tickets/{ticketID}`). El inicio de sesión del panel establece la cookie `HttpOnly`, `Secure` configurable y `SameSite=Lax`. Los POST bajo `/app/` validan un token CSRF de doble envío con comparación en tiempo constante; los formularios del panel envían el token en `X-CSRF-Token`.
 
 ## Seguridad y pruebas
 

@@ -14,7 +14,8 @@ var ErrNotFound = errors.New("not found")
 type Auth struct{ DB *sql.DB }
 
 func (r Auth) Init(ctx context.Context) error {
-	_, err := r.DB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS organizations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 1, created_at DATETIME NOT NULL);
+	_, err := r.DB.ExecContext(ctx, `PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS organizations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 1, created_at DATETIME NOT NULL);
 CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password_hash TEXT NOT NULL, organization_id INTEGER REFERENCES organizations(id), role TEXT NOT NULL DEFAULT 'customer', active INTEGER NOT NULL DEFAULT 1, created_at DATETIME NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at DATETIME NOT NULL);
 CREATE TABLE IF NOT EXISTS recovery_codes (email TEXT PRIMARY KEY, code_hash BLOB NOT NULL, expires_at DATETIME NOT NULL);
