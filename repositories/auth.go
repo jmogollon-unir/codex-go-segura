@@ -19,7 +19,11 @@ CREATE TABLE IF NOT EXISTS organizations (id INTEGER PRIMARY KEY AUTOINCREMENT, 
 CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password_hash TEXT NOT NULL, organization_id INTEGER REFERENCES organizations(id), role TEXT NOT NULL DEFAULT 'customer', active INTEGER NOT NULL DEFAULT 1, created_at DATETIME NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at DATETIME NOT NULL);
 CREATE TABLE IF NOT EXISTS recovery_codes (email TEXT PRIMARY KEY, code_hash BLOB NOT NULL, expires_at DATETIME NOT NULL);
-CREATE TABLE IF NOT EXISTS invitations (token_hash BLOB PRIMARY KEY, email TEXT NOT NULL, organization_id INTEGER NOT NULL REFERENCES organizations(id), role TEXT NOT NULL, expires_at DATETIME NOT NULL);`)
+CREATE TABLE IF NOT EXISTS invitations (token_hash BLOB PRIMARY KEY, email TEXT NOT NULL, organization_id INTEGER NOT NULL REFERENCES organizations(id), role TEXT NOT NULL, expires_at DATETIME NOT NULL);
+CREATE TABLE IF NOT EXISTS audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),organization_id INTEGER REFERENCES organizations(id),action TEXT NOT NULL,object_type TEXT NOT NULL,object_id INTEGER,changes TEXT NOT NULL,created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS audit_org_created_idx ON audit_logs(organization_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),subject TEXT NOT NULL,body TEXT NOT NULL,created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS notifications_user_created_idx ON notifications(user_id,created_at DESC);`)
 	return err
 }
 func (r Auth) CreateUser(ctx context.Context, email, name, hash string) (models.User, error) {

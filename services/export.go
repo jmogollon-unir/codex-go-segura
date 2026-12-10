@@ -14,6 +14,7 @@ import (
 
 	"ticketflow/internal/pdfdoc"
 	"ticketflow/models"
+	"ticketflow/repositories"
 )
 
 var (
@@ -31,7 +32,10 @@ type ExportData interface {
 	List(context.Context, models.User, *int64, models.TicketFilter) (models.TicketPage, error)
 	MonthlySummary(context.Context, models.User, *int64, string) ([]models.AgentMonthlySummary, error)
 }
-type ExportService struct{ Tickets ExportData }
+type ExportService struct {
+	Tickets ExportData
+	Audit   repositories.Audit
+}
 type ExportFile struct {
 	Name        string
 	ContentType string
@@ -56,13 +60,13 @@ func (s ExportService) TicketsFile(ctx context.Context, actor models.User, orgID
 		if e != nil {
 			return ExportFile{}, e
 		}
-		return fileResult(base, "csv", "text/csv; charset=utf-8", data)
+		return s.auditedFile(ctx, actor, base, "csv", "text/csv; charset=utf-8", data, "ticket.export", map[string]any{"format": "csv", "rows": len(rows)})
 	case "pdf":
 		data, e := ticketPDF(rows)
 		if e != nil {
 			return ExportFile{}, e
 		}
-		return fileResult(base, "pdf", "application/pdf", data)
+		return s.auditedFile(ctx, actor, base, "pdf", "application/pdf", data, "ticket.export", map[string]any{"format": "pdf", "rows": len(rows)})
 	case "zip":
 		csvData, e := ticketCSV(rows)
 		if e != nil {
@@ -76,7 +80,7 @@ func (s ExportService) TicketsFile(ctx context.Context, actor models.User, orgID
 		if e != nil {
 			return ExportFile{}, e
 		}
-		return fileResult(base, "zip", "application/zip", data)
+		return s.auditedFile(ctx, actor, base, "zip", "application/zip", data, "ticket.export", map[string]any{"format": "zip", "rows": len(rows)})
 	default:
 		return ExportFile{}, ErrExportFormat
 	}
@@ -102,13 +106,13 @@ func (s ExportService) MonthlyFile(ctx context.Context, actor models.User, orgID
 		if e != nil {
 			return ExportFile{}, e
 		}
-		return fileResult(base, "csv", "text/csv; charset=utf-8", data)
+		return s.auditedFile(ctx, actor, base, "csv", "text/csv; charset=utf-8", data, "report.monthly_export", map[string]any{"format": "csv", "month": month, "rows": len(items)})
 	case "pdf":
 		data, e := summaryPDF(items, month)
 		if e != nil {
 			return ExportFile{}, e
 		}
-		return fileResult(base, "pdf", "application/pdf", data)
+		return s.auditedFile(ctx, actor, base, "pdf", "application/pdf", data, "report.monthly_export", map[string]any{"format": "pdf", "month": month, "rows": len(items)})
 	case "zip":
 		csvData, e := summaryCSV(items, month)
 		if e != nil {
@@ -122,7 +126,7 @@ func (s ExportService) MonthlyFile(ctx context.Context, actor models.User, orgID
 		if e != nil {
 			return ExportFile{}, e
 		}
-		return fileResult(base, "zip", "application/zip", data)
+		return s.auditedFile(ctx, actor, base, "zip", "application/zip", data, "report.monthly_export", map[string]any{"format": "zip", "month": month, "rows": len(items)})
 	default:
 		return ExportFile{}, ErrExportFormat
 	}
@@ -177,6 +181,13 @@ func fileResult(base, ext, contentType string, data []byte) (ExportFile, error) 
 		return ExportFile{}, ErrExportTooLarge
 	}
 	return ExportFile{Name: base + "." + ext, ContentType: contentType, Data: data}, nil
+}
+func (s ExportService) auditedFile(ctx context.Context, actor models.User, base, ext, contentType string, data []byte, action string, changes any) (ExportFile, error) {
+	file, e := fileResult(base, ext, contentType, data)
+	if e == nil {
+		recordAudit(ctx, s.Audit, actor, action, "export", nil, changes)
+	}
+	return file, e
 }
 
 type cappedBuffer struct {

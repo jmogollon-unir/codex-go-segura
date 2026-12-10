@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"ticketflow/internal/safelog"
 	"ticketflow/models"
 	"ticketflow/repositories"
 )
@@ -32,7 +33,11 @@ func (s *Auth) CreateOrganization(ctx context.Context, actor models.User, name s
 	if name == "" || len(name) > 160 {
 		return models.Organization{}, errors.New("invalid organization name")
 	}
-	return s.Repo.CreateOrganization(ctx, name)
+	o, e := s.Repo.CreateOrganization(ctx, name)
+	if e == nil {
+		recordAudit(ctx, s.Audit, actor, "organization.create", "organization", &o.ID, map[string]any{"fields": []string{"name"}})
+	}
+	return o, e
 }
 func (s *Auth) ListOrganizations(ctx context.Context, actor models.User) ([]models.Organization, error) {
 	if actor.Role != RoleGlobalAdmin {
@@ -44,7 +49,11 @@ func (s *Auth) DeactivateOrganization(ctx context.Context, actor models.User, id
 	if actor.Role != RoleGlobalAdmin {
 		return ErrForbidden
 	}
-	return s.Repo.DeactivateOrganization(ctx, id)
+	e := s.Repo.DeactivateOrganization(ctx, id)
+	if e == nil {
+		recordAudit(ctx, s.Audit, actor, "organization.deactivate", "organization", &id, map[string]any{"active": false})
+	}
+	return e
 }
 func (s *Auth) ListOrganizationUsers(ctx context.Context, actor models.User, id int64) ([]models.User, error) {
 	if _, e := s.Repo.Organization(ctx, id); e != nil {
@@ -86,6 +95,7 @@ func (s *Auth) InviteUser(ctx context.Context, actor models.User, id int64, emai
 	if e = s.Repo.SaveInvitation(ctx, sum[:], email, id, role, exp); e != nil {
 		return "", e
 	}
+	recordAudit(ctx, s.Audit, actor, "user.invite", "invitation", nil, map[string]any{"email": safelog.MaskEmail(email), "role": role, "organization_id": id})
 	link := strings.TrimRight(baseURL, "/") + "/app/accept-invitation?token=" + token
 	if e = s.Mailer.Send(ctx, models.Mail{To: email, Subject: "Invitación a TicketFlow", Body: "Acepta la invitación en: " + link + " (válida durante 24 horas)", CreatedAt: s.Now()}); e != nil {
 		return "", e
@@ -126,7 +136,11 @@ func (s *Auth) ChangeRole(ctx context.Context, actor models.User, orgID, userID 
 	if !allowedOrgRole(role) && !(role == RoleGlobalAdmin && actor.Role == RoleGlobalAdmin) {
 		return errors.New("invalid role")
 	}
-	return s.Repo.SetRole(ctx, userID, role)
+	if e = s.Repo.SetRole(ctx, userID, role); e != nil {
+		return e
+	}
+	recordAudit(ctx, s.Audit, actor, "user.role_change", "user", &userID, map[string]any{"before": u.Role, "after": role, "organization_id": orgID})
+	return nil
 }
 func (s *Auth) SetUserActive(ctx context.Context, actor models.User, orgID, userID int64, active bool) error {
 	if actor.Role != RoleGlobalAdmin && (actor.Role != RoleOrganizationAdmin || actor.OrganizationID == nil || *actor.OrganizationID != orgID) {
@@ -135,7 +149,15 @@ func (s *Auth) SetUserActive(ctx context.Context, actor models.User, orgID, user
 	if _, e := s.Repo.UserInOrganization(ctx, userID, orgID); e != nil {
 		return repositories.ErrNotFound
 	}
-	return s.Repo.SetActive(ctx, userID, active)
+	if e := s.Repo.SetActive(ctx, userID, active); e != nil {
+		return e
+	}
+	action := "user.deactivate"
+	if active {
+		action = "user.reactivate"
+	}
+	recordAudit(ctx, s.Audit, actor, action, "user", &userID, map[string]any{"active": active, "organization_id": orgID})
+	return nil
 }
 func (s *Auth) BootstrapGlobalAdmin(ctx context.Context, email, name, password string) error {
 	email, e := NormalizeEmail(email)

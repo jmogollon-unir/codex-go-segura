@@ -49,6 +49,7 @@ func (m *MemoryMailer) Messages() []models.Mail {
 
 type Auth struct {
 	Repo                  repositories.Auth
+	Audit                 repositories.Audit
 	Mailer                Mailer
 	TokenTTL, RecoveryTTL time.Duration
 	Now                   func() time.Time
@@ -57,7 +58,7 @@ type Auth struct {
 }
 
 func NewAuth(r repositories.Auth, m Mailer, tokenTTL, recoveryTTL time.Duration) *Auth {
-	return &Auth{Repo: r, Mailer: m, TokenTTL: tokenTTL, RecoveryTTL: recoveryTTL, Now: time.Now, attempts: map[string][]time.Time{}}
+	return &Auth{Repo: r, Audit: repositories.Audit{DB: r.DB}, Mailer: m, TokenTTL: tokenTTL, RecoveryTTL: recoveryTTL, Now: time.Now, attempts: map[string][]time.Time{}}
 }
 func NormalizeEmail(email string) (string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
@@ -150,6 +151,7 @@ func (s *Auth) Login(ctx context.Context, email, password, ip string) (models.Us
 	if e = s.Repo.SaveSession(ctx, fmt.Sprintf("%x", sum), u.ID, exp); e != nil {
 		return models.User{}, "", time.Time{}, e
 	}
+	recordAudit(ctx, s.Audit, u, "session.login", "session", nil, map[string]any{"result": "success"})
 	return u, raw, exp, nil
 }
 func (s *Auth) Authenticate(ctx context.Context, token string) (models.User, error) {
@@ -160,8 +162,13 @@ func (s *Auth) Authenticate(ctx context.Context, token string) (models.User, err
 	return s.Repo.SessionUser(ctx, fmt.Sprintf("%x", sum), s.Now())
 }
 func (s *Auth) Logout(ctx context.Context, token string) error {
+	u, authErr := s.Authenticate(ctx, token)
 	sum := sha256.Sum256([]byte(token))
-	return s.Repo.DeleteSession(ctx, fmt.Sprintf("%x", sum))
+	e := s.Repo.DeleteSession(ctx, fmt.Sprintf("%x", sum))
+	if e == nil && authErr == nil {
+		recordAudit(ctx, s.Audit, u, "session.logout", "session", nil, map[string]any{"result": "success"})
+	}
+	return e
 }
 func (s *Auth) RequestRecovery(ctx context.Context, email string) error {
 	email, _ = NormalizeEmail(email)

@@ -1,6 +1,6 @@
 # TicketFlow
 
-TicketFlow es una plataforma de gestión de incidencias multi organización. Los módulos implementados cubren autenticación, sesiones, organizaciones, usuarios y roles con API JSON y páginas web renderizadas por el servidor.
+TicketFlow es una plataforma de gestión de incidencias multi organización. Incluye autenticación, organizaciones y roles, tickets, reportes, exportaciones, auditoría y notificaciones, con API JSON y páginas web renderizadas por el servidor.
 
 ## Requisitos
 
@@ -12,6 +12,7 @@ TicketFlow es una plataforma de gestión de incidencias multi organización. Los
 - `modernc.org/sqlite`: driver SQLite puro Go (sin CGO), usado para persistir usuarios, sesiones y códigos de recuperación en una base de datos en memoria creada al iniciar.
 - `golang.org/x/crypto/bcrypt`: algoritmo adaptativo con sal para almacenar contraseñas. Se usa el coste predeterminado de bcrypt y se limita la contraseña a 72 bytes, el máximo que admite bcrypt.
 - `internal/pdfdoc`: paquete interno y puro Go que escribe PDF 1.4 para estos reportes de texto con fuentes estándar; evita un ejecutable, CGO o una dependencia de terceros para un diseño tabular pequeño.
+- `log/slog`: biblioteca estándar para emitir logs estructurados en JSON; no añade dependencias.
 - El resto usa biblioteca estándar de Go (`net/http`, `html/template`, `database/sql`, `crypto`, `testing`).
 
 ## Ejecutar
@@ -62,6 +63,8 @@ Gestión de tickets en `/api/v1/tickets`:
 - `PATCH /tickets/{ticketID}/assignment`: `{ "agent_id" }`; envía `null` para quitar la asignación.
 - `DELETE /tickets/{ticketID}`: elimina un ticket; solo administradores.
 - `GET /tickets/stats/status`: cuenta tickets por estado.
+- `GET /audit`: consulta registros de auditoría; solo para administradores globales o de organización. Acepta `organization_id`, `action`, `page` y `page_size`.
+- `GET /notifications`: lista las notificaciones del usuario autenticado.
 
 El listado acepta `q`, `status`, `priority`, `category`, `tag`, `agent_id`, `from`, `to`, `sort`, `dir`, `page` y `page_size` (también `limit`), combinables. Los estados son `open`, `in_progress`, `on_hold`, `resolved` y `closed`; las prioridades son `low`, `medium`, `high` y `urgent`. `sort` se valida contra columnas permitidas, `dir` acepta `asc` o `desc`, y el tamaño de página no puede superar 100. Clientes solo ven sus propios tickets; agentes y administradores de organización ven los tickets de su organización; el administrador global puede ver todos o filtrar por `organization_id`.
 
@@ -69,7 +72,9 @@ Exportación en `GET /api/v1/tickets/export`: acepta los mismos filtros del list
 
 Las exportaciones se limitan a 1.000 filas y 4 MiB. El nombre es una base de 1 a 80 caracteres ASCII permitidos (`A-Z`, `a-z`, `0-9`, `_`, `-`); el servidor añade la extensión y nunca acepta rutas. CSV neutraliza celdas de posible fórmula con un apóstrofo inicial. Las respuestas fijan el MIME correcto y `nosniff`.
 
-Panel SSR: `/app/register`, `/app/login`, `/app/recovery`, `/app/reset`, `/app/users`, `/app/accept-invitation`, `/app/tickets` (crear en `/app/tickets/new`, editar en `/app/tickets/{ticketID}`) y `/app/exports`. El inicio de sesión del panel establece la cookie `HttpOnly`, `Secure` configurable y `SameSite=Lax`. Los POST bajo `/app/` validan un token CSRF de doble envío con comparación en tiempo constante; los formularios del panel envían el token en `X-CSRF-Token`.
+Panel SSR: `/app/register`, `/app/login`, `/app/recovery`, `/app/reset`, `/app/users`, `/app/accept-invitation`, `/app/tickets` (crear en `/app/tickets/new`, editar en `/app/tickets/{ticketID}`), `/app/exports`, `/app/audit` (administradores) y `/app/notifications`. El inicio de sesión del panel establece la cookie `HttpOnly`, `Secure` configurable y `SameSite=Lax`. Los POST bajo `/app/` validan un token CSRF de doble envío con comparación en tiempo constante; los formularios del panel envían el token en `X-CSRF-Token`.
+
+La auditoría guarda acciones relevantes con actor, fecha, objeto y cambios acotados; no contiene contraseñas, tokens, contenidos completos de tickets ni correos sin enmascarar. La aplicación no expone rutas para editar o borrar auditoría. Los avisos por asignación, cambio de estado e invitación se guardan en la bandeja del usuario y pasan por `MemoryMailer`, por lo que no se contactan servicios externos. Sus asuntos y cuerpos evitan detalles del ticket. Los logs de solicitudes se emiten como JSON con método, patrón de ruta, estado y duración; no incluyen query, cuerpo, dirección IP ni cabeceras. Se aplican cabeceras de seguridad HTTP en todas las respuestas.
 
 ## Seguridad y pruebas
 

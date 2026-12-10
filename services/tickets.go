@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode"
@@ -18,8 +20,10 @@ var ticketStatuses = map[string]bool{"open": true, "in_progress": true, "on_hold
 var ticketSortFields = map[string]bool{"id": true, "organization_id": true, "title": true, "description": true, "priority": true, "status": true, "category": true, "created_by": true, "assigned_agent_id": true, "created_at": true, "updated_at": true}
 
 type TicketService struct {
-	Tickets repositories.Tickets
-	Auth    repositories.Auth
+	Tickets       repositories.Tickets
+	Auth          repositories.Auth
+	Audit         repositories.Audit
+	Notifications NotificationSender
 }
 
 func (s TicketService) validateOrg(ctx context.Context, id int64) error {
@@ -102,7 +106,18 @@ func (s TicketService) Create(ctx context.Context, actor models.User, orgID *int
 	input.OrganizationID = *scopeID
 	input.CreatedBy = actor.ID
 	input.Status = "open"
-	return s.Tickets.Create(ctx, input)
+	created, e := s.Tickets.Create(ctx, input)
+	if e != nil {
+		return models.Ticket{}, e
+	}
+	recordAudit(ctx, s.Audit, actor, "ticket.create", "ticket", &created.ID, map[string]any{"fields": []string{"title", "description", "priority", "category", "tags"}, "priority": created.Priority, "status": created.Status})
+	if created.AssignedAgentID != nil {
+		notifySafely(s.Notifications, ctx, *created.AssignedAgentID, "Ticket asignado", fmt.Sprintf("Se te asignó el ticket #%d.", created.ID))
+		if *created.AssignedAgentID != created.CreatedBy {
+			notifySafely(s.Notifications, ctx, created.CreatedBy, "Ticket asignado", fmt.Sprintf("El ticket #%d tiene un agente asignado.", created.ID))
+		}
+	}
+	return created, nil
 }
 func (s TicketService) Get(ctx context.Context, actor models.User, id int64) (models.Ticket, error) {
 	return s.load(ctx, actor, id)
@@ -137,6 +152,7 @@ func (s TicketService) Update(ctx context.Context, actor models.User, id int64, 
 	if e = s.Tickets.UpdateContent(ctx, id, input.Title, input.Description, input.Priority, input.Category, input.Tags); e != nil {
 		return models.Ticket{}, e
 	}
+	recordAudit(ctx, s.Audit, actor, "ticket.update", "ticket", &id, map[string]any{"fields": []string{"title", "description", "priority", "category", "tags"}, "priority": input.Priority})
 	return s.load(ctx, actor, id)
 }
 func (s TicketService) ChangeStatus(ctx context.Context, actor models.User, id int64, status string) error {
@@ -150,10 +166,22 @@ func (s TicketService) ChangeStatus(ctx context.Context, actor models.User, id i
 	if !ticketStatuses[status] {
 		return ErrInvalidTicket
 	}
+	if t.Status == status {
+		return nil
+	}
 	if t.Status == "closed" && status != "closed" && actor.Role == RoleSupportAgent {
 		return ErrForbidden
 	}
-	return s.Tickets.SetStatus(ctx, id, status)
+	if e = s.Tickets.SetStatus(ctx, id, status); e != nil {
+		return e
+	}
+	recordAudit(ctx, s.Audit, actor, "ticket.status_change", "ticket", &id, map[string]any{"from": t.Status, "to": status})
+	message := fmt.Sprintf("El estado del ticket #%d cambió a %s.", id, status)
+	notifySafely(s.Notifications, ctx, t.CreatedBy, "Estado de ticket actualizado", message)
+	if t.AssignedAgentID != nil && *t.AssignedAgentID != t.CreatedBy {
+		notifySafely(s.Notifications, ctx, *t.AssignedAgentID, "Estado de ticket actualizado", message)
+	}
+	return nil
 }
 func (s TicketService) Assign(ctx context.Context, actor models.User, id int64, agentID *int64) error {
 	t, e := s.load(ctx, actor, id)
@@ -163,21 +191,39 @@ func (s TicketService) Assign(ctx context.Context, actor models.User, id int64, 
 	if actor.Role != RoleSupportAgent && actor.Role != RoleOrganizationAdmin && actor.Role != RoleGlobalAdmin {
 		return repositories.ErrNotFound
 	}
+	if t.AssignedAgentID == nil && agentID == nil || t.AssignedAgentID != nil && agentID != nil && *t.AssignedAgentID == *agentID {
+		return nil
+	}
 	if agentID != nil {
 		if e = s.validateAgent(ctx, t.OrganizationID, *agentID); e != nil {
 			return e
 		}
 	}
-	return s.Tickets.Assign(ctx, id, agentID)
+	if e = s.Tickets.Assign(ctx, id, agentID); e != nil {
+		return e
+	}
+	recordAudit(ctx, s.Audit, actor, "ticket.assignment", "ticket", &id, map[string]any{"from": t.AssignedAgentID, "to": agentID})
+	if agentID != nil {
+		notifySafely(s.Notifications, ctx, *agentID, "Ticket asignado", fmt.Sprintf("Se te asignó el ticket #%d.", id))
+		if *agentID != t.CreatedBy {
+			notifySafely(s.Notifications, ctx, t.CreatedBy, "Ticket asignado", fmt.Sprintf("El ticket #%d tiene un agente asignado.", id))
+		}
+	}
+	return nil
 }
 func (s TicketService) Delete(ctx context.Context, actor models.User, id int64) error {
-	if _, e := s.load(ctx, actor, id); e != nil {
+	t, e := s.load(ctx, actor, id)
+	if e != nil {
 		return e
 	}
 	if actor.Role != RoleOrganizationAdmin && actor.Role != RoleGlobalAdmin {
 		return repositories.ErrNotFound
 	}
-	return s.Tickets.Delete(ctx, id)
+	if e = s.Tickets.Delete(ctx, id); e != nil {
+		return e
+	}
+	recordAudit(ctx, s.Audit, actor, "ticket.delete", "ticket", &id, map[string]any{"status": t.Status, "priority": t.Priority})
+	return nil
 }
 func (s TicketService) StatusCounts(ctx context.Context, actor models.User, orgID *int64) (map[string]int, error) {
 	scope, creator, e := s.actorOrg(ctx, actor, orgID)
@@ -203,6 +249,14 @@ func (s TicketService) MonthlySummary(ctx context.Context, actor models.User, or
 		return nil, ErrInvalidTicket
 	}
 	return s.Tickets.MonthlySummary(ctx, start.UTC(), start.UTC().AddDate(0, 1, 0), scope, creator)
+}
+func notifySafely(sender NotificationSender, ctx context.Context, userID int64, subject, body string) {
+	if sender == nil {
+		return
+	}
+	if e := sender.Notify(ctx, userID, subject, body); e != nil {
+		slog.Error("notification persistence failed", "event", "notification", "user_id", userID, "error_type", "storage")
+	}
 }
 func (s TicketService) validateAgent(ctx context.Context, orgID, agentID int64) error {
 	var role string
