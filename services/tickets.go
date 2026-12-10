@@ -189,6 +189,21 @@ func (s TicketService) StatusCounts(ctx context.Context, actor models.User, orgI
 	}
 	return s.Tickets.Counts(ctx, scope, creator)
 }
+
+func (s TicketService) MonthlySummary(ctx context.Context, actor models.User, orgID *int64, month string) ([]models.AgentMonthlySummary, error) {
+	scope, creator, e := s.actorOrg(ctx, actor, orgID)
+	if e != nil {
+		return nil, e
+	}
+	if actor.Role == RoleCustomer {
+		creator = &actor.ID
+	}
+	start, e := time.Parse("2006-01", month)
+	if e != nil || start.Format("2006-01") != month {
+		return nil, ErrInvalidTicket
+	}
+	return s.Tickets.MonthlySummary(ctx, start.UTC(), start.UTC().AddDate(0, 1, 0), scope, creator)
+}
 func (s TicketService) validateAgent(ctx context.Context, orgID, agentID int64) error {
 	var role string
 	var active bool

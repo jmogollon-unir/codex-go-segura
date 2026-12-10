@@ -183,6 +183,73 @@ func TestTicketFiltersAreRejectedAndPanelEscapesTicketContent(t *testing.T) {
 		t.Fatalf("ticket content was not HTML escaped: %s", rr.Body.String())
 	}
 }
+
+func TestExportEndpointUsesSafeNamesAndCorrectDownloadHeaders(t *testing.T) {
+	base := testHandler(t)
+	ctx := context.Background()
+	auth := base.Service.(*services.Auth)
+	repo := repositories.Tickets{DB: auth.Repo.DB}
+	if e := repo.Init(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e := auth.BootstrapGlobalAdmin(ctx, "root@example.com", "Root", "GlobalPass8!"); e != nil {
+		t.Fatal(e)
+	}
+	root, _, e := auth.Repo.Credential(ctx, "root@example.com")
+	if e != nil {
+		t.Fatal(e)
+	}
+	org, e := auth.CreateOrganization(ctx, root, "Export Org")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = auth.Register(ctx, "exporter@example.com", "Exporter", "GoodPassword7!"); e != nil {
+		t.Fatal(e)
+	}
+	var id int64
+	_ = auth.Repo.DB.QueryRow(`SELECT id FROM users WHERE email=?`, "exporter@example.com").Scan(&id)
+	_, e = auth.Repo.DB.Exec(`UPDATE users SET organization_id=? WHERE id=?`, org.ID, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	actor, _, e := auth.Repo.Credential(ctx, "exporter@example.com")
+	if e != nil {
+		t.Fatal(e)
+	}
+	ticketService := services.TicketService{Tickets: repo, Auth: auth.Repo}
+	if _, e = ticketService.Create(ctx, actor, nil, models.Ticket{Title: "Export me", Description: "Description", Priority: "medium", Category: "general"}); e != nil {
+		t.Fatal(e)
+	}
+	_, token, _, e := auth.Login(ctx, actor.Email, "GoodPassword7!", "203.0.113.8")
+	if e != nil {
+		t.Fatal(e)
+	}
+	exporter := ExportHandler{Auth: base, Files: services.ExportService{Tickets: ticketService}, Reports: ticketService}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/tickets/export", exporter.TicketDownload)
+	mux.HandleFunc("GET /api/v1/reports/monthly/export", exporter.MonthlyDownload)
+	request := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+	if rr := request("/api/v1/tickets/export?format=csv&filename=../private"); rr.Code != 400 {
+		t.Fatalf("unsafe filename accepted: %d", rr.Code)
+	}
+	rr := request("/api/v1/tickets/export?format=csv&filename=report")
+	if rr.Code != 200 || rr.Header().Get("Content-Type") != "text/csv; charset=utf-8" || !strings.Contains(rr.Header().Get("Content-Disposition"), "report.csv") || strings.Contains(rr.Header().Get("Content-Disposition"), "/") {
+		t.Fatalf("wrong download response: %d %#v", rr.Code, rr.Header())
+	}
+	if !strings.Contains(rr.Body.String(), "Export me") {
+		t.Fatal("ticket export missing visible ticket")
+	}
+	monthly := request("/api/v1/reports/monthly/export?month=" + time.Now().UTC().Format("2006-01") + "&format=pdf&filename=monthly")
+	if monthly.Code != 200 || monthly.Header().Get("Content-Type") != "application/pdf" || !strings.HasPrefix(monthly.Body.String(), "%PDF-") {
+		t.Fatalf("wrong monthly PDF response: %d %#v", monthly.Code, monthly.Header())
+	}
+}
 func TestPanelLoginCookieSecurity(t *testing.T) {
 	h := testHandler(t)
 	_, e := h.Service.Register(context.Background(), "web@example.com", "Web", "GoodPassword7!")

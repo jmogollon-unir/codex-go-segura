@@ -31,3 +31,11 @@ type TicketPage struct {
 	PageSize int      `json:"page_size"`
 	Total    int      `json:"total"`
 }
+
+type AgentMonthlySummary struct {
+	AgentID int64  `json:"agent_id"`
+	Email   string `json:"email"`
+	Name    string `json:"name"`
+	Opened  int    `json:"opened"`
+	Closed  int    `json:"closed"`
+}

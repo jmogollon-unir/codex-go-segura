@@ -11,6 +11,7 @@ TicketFlow es una plataforma de gestión de incidencias multi organización. Los
 
 - `modernc.org/sqlite`: driver SQLite puro Go (sin CGO), usado para persistir usuarios, sesiones y códigos de recuperación en una base de datos en memoria creada al iniciar.
 - `golang.org/x/crypto/bcrypt`: algoritmo adaptativo con sal para almacenar contraseñas. Se usa el coste predeterminado de bcrypt y se limita la contraseña a 72 bytes, el máximo que admite bcrypt.
+- `internal/pdfdoc`: paquete interno y puro Go que escribe PDF 1.4 para estos reportes de texto con fuentes estándar; evita un ejecutable, CGO o una dependencia de terceros para un diseño tabular pequeño.
 - El resto usa biblioteca estándar de Go (`net/http`, `html/template`, `database/sql`, `crypto`, `testing`).
 
 ## Ejecutar
@@ -64,7 +65,11 @@ Gestión de tickets en `/api/v1/tickets`:
 
 El listado acepta `q`, `status`, `priority`, `category`, `tag`, `agent_id`, `from`, `to`, `sort`, `dir`, `page` y `page_size` (también `limit`), combinables. Los estados son `open`, `in_progress`, `on_hold`, `resolved` y `closed`; las prioridades son `low`, `medium`, `high` y `urgent`. `sort` se valida contra columnas permitidas, `dir` acepta `asc` o `desc`, y el tamaño de página no puede superar 100. Clientes solo ven sus propios tickets; agentes y administradores de organización ven los tickets de su organización; el administrador global puede ver todos o filtrar por `organization_id`.
 
-Panel SSR: `/app/register`, `/app/login`, `/app/recovery`, `/app/reset`, `/app/users`, `/app/accept-invitation` y `/app/tickets` (crear en `/app/tickets/new`, editar en `/app/tickets/{ticketID}`). El inicio de sesión del panel establece la cookie `HttpOnly`, `Secure` configurable y `SameSite=Lax`. Los POST bajo `/app/` validan un token CSRF de doble envío con comparación en tiempo constante; los formularios del panel envían el token en `X-CSRF-Token`.
+Exportación en `GET /api/v1/tickets/export`: acepta los mismos filtros del listado y `format=csv|pdf|zip`, además de un `filename` opcional. El PDF contiene título, estado, prioridad y fecha; el ZIP incluye CSV y PDF. El informe mensual `GET /api/v1/reports/monthly?month=YYYY-MM` devuelve por agente los tickets creados durante el mes y los tickets que pasaron a estado cerrado durante ese mes; `/api/v1/reports/monthly/export` exporta el informe en CSV, PDF o ZIP. Los tickets sin agente asignado no se agrupan por agente. Clientes reciben el resumen limitado a sus propios tickets.
+
+Las exportaciones se limitan a 1.000 filas y 4 MiB. El nombre es una base de 1 a 80 caracteres ASCII permitidos (`A-Z`, `a-z`, `0-9`, `_`, `-`); el servidor añade la extensión y nunca acepta rutas. CSV neutraliza celdas de posible fórmula con un apóstrofo inicial. Las respuestas fijan el MIME correcto y `nosniff`.
+
+Panel SSR: `/app/register`, `/app/login`, `/app/recovery`, `/app/reset`, `/app/users`, `/app/accept-invitation`, `/app/tickets` (crear en `/app/tickets/new`, editar en `/app/tickets/{ticketID}`) y `/app/exports`. El inicio de sesión del panel establece la cookie `HttpOnly`, `Secure` configurable y `SameSite=Lax`. Los POST bajo `/app/` validan un token CSRF de doble envío con comparación en tiempo constante; los formularios del panel envían el token en `X-CSRF-Token`.
 
 ## Seguridad y pruebas
 

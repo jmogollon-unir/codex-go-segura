@@ -73,7 +73,9 @@ func main() {
 		log.Fatal(e)
 	}
 	h := handlers.Auth{Service: svc, Templates: tmpl, SecureCookie: boolEnv("COOKIE_SECURE", true)}
-	ticketHandler := handlers.TicketHandler{Service: services.TicketService{Tickets: ticketRepo, Auth: repo}, Auth: h, Templates: tmpl}
+	ticketService := services.TicketService{Tickets: ticketRepo, Auth: repo}
+	ticketHandler := handlers.TicketHandler{Service: ticketService, Auth: h, Templates: tmpl}
+	exportHandler := handlers.ExportHandler{Auth: h, Files: services.ExportService{Tickets: ticketService}, Reports: ticketService, Templates: tmpl}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/register", h.Register)
 	mux.HandleFunc("POST /api/v1/login", h.Login)
@@ -99,6 +101,9 @@ func main() {
 	mux.HandleFunc("PATCH /api/v1/tickets/{ticketID}/status", ticketHandler.ChangeStatus)
 	mux.HandleFunc("PATCH /api/v1/tickets/{ticketID}/assignment", ticketHandler.Assign)
 	mux.HandleFunc("DELETE /api/v1/tickets/{ticketID}", ticketHandler.Delete)
+	mux.HandleFunc("GET /api/v1/tickets/export", exportHandler.TicketDownload)
+	mux.HandleFunc("GET /api/v1/reports/monthly", exportHandler.MonthlySummary)
+	mux.HandleFunc("GET /api/v1/reports/monthly/export", exportHandler.MonthlyDownload)
 	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/app/login", http.StatusSeeOther) })
 	mux.HandleFunc("GET /app/login", h.WebPage("login"))
 	mux.HandleFunc("GET /app/register", h.WebPage("register"))
@@ -116,6 +121,8 @@ func main() {
 	mux.HandleFunc("POST /app/tickets/new", ticketHandler.WebSave)
 	mux.HandleFunc("GET /app/tickets/{ticketID}", ticketHandler.WebForm)
 	mux.HandleFunc("POST /app/tickets/{ticketID}", ticketHandler.WebSave)
+	mux.HandleFunc("GET /app/exports", exportHandler.Page)
+	mux.HandleFunc("GET /app/exports/download", exportHandler.WebDownload)
 	mux.HandleFunc("GET /app/me", func(w http.ResponseWriter, r *http.Request) {
 		u, e := svc.Authenticate(r.Context(), cookie(r))
 		if e != nil {
@@ -124,7 +131,7 @@ func main() {
 		}
 		csrf := handlers.SetCSRFToken(w, h.SecureCookie)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte("<!doctype html><html lang=\"es\"><meta charset=\"utf-8\"><h1>Hola, " + template.HTMLEscapeString(u.Name) + "</h1><a href=\"/app/users\">Usuarios</a> · <a href=\"/app/tickets\">Tickets</a><form method=\"post\" action=\"/app/logout\"><input type=\"hidden\" name=\"_csrf\" value=\"" + template.HTMLEscapeString(csrf) + "\"><button>Salir</button></form></html>"))
+		_, _ = w.Write([]byte("<!doctype html><html lang=\"es\"><meta charset=\"utf-8\"><h1>Hola, " + template.HTMLEscapeString(u.Name) + "</h1><a href=\"/app/users\">Usuarios</a> · <a href=\"/app/tickets\">Tickets</a> · <a href=\"/app/exports\">Reportes y exportación</a><form method=\"post\" action=\"/app/logout\"><input type=\"hidden\" name=\"_csrf\" value=\"" + template.HTMLEscapeString(csrf) + "\"><button>Salir</button></form></html>"))
 	})
 	mux.HandleFunc("POST /app/logout", func(w http.ResponseWriter, r *http.Request) {
 		_ = svc.Logout(r.Context(), cookie(r))

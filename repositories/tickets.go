@@ -18,7 +18,8 @@ func (r Tickets) Init(ctx context.Context) error {
 CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL REFERENCES organizations(id), title TEXT NOT NULL, description TEXT NOT NULL, priority TEXT NOT NULL, status TEXT NOT NULL, category TEXT NOT NULL, created_by INTEGER NOT NULL REFERENCES users(id), assigned_agent_id INTEGER REFERENCES users(id), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS tickets_org_status_idx ON tickets(organization_id,status);
 CREATE INDEX IF NOT EXISTS tickets_created_idx ON tickets(created_at);
-CREATE TABLE IF NOT EXISTS ticket_tags (ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, tag TEXT NOT NULL, PRIMARY KEY(ticket_id,tag));`)
+CREATE TABLE IF NOT EXISTS ticket_tags (ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, tag TEXT NOT NULL, PRIMARY KEY(ticket_id,tag));
+CREATE TABLE IF NOT EXISTS ticket_status_events (id INTEGER PRIMARY KEY AUTOINCREMENT,ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,organization_id INTEGER NOT NULL REFERENCES organizations(id),status TEXT NOT NULL,assigned_agent_id INTEGER REFERENCES users(id),changed_at INTEGER NOT NULL);`)
 	return e
 }
 func (r Tickets) Create(ctx context.Context, t models.Ticket) (models.Ticket, error) {
@@ -100,7 +101,21 @@ func (r Tickets) UpdateContent(ctx context.Context, id int64, title, description
 	return tx.Commit()
 }
 func (r Tickets) SetStatus(ctx context.Context, id int64, status string) error {
-	res, e := r.DB.ExecContext(ctx, `UPDATE tickets SET status=?,updated_at=? WHERE id=?`, status, time.Now().UTC().UnixNano(), id)
+	tx, e := r.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var current string
+	var assigned sql.NullInt64
+	var orgID int64
+	if e = tx.QueryRowContext(ctx, `SELECT status,assigned_agent_id,organization_id FROM tickets WHERE id=?`, id).Scan(&current, &assigned, &orgID); errors.Is(e, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if e != nil {
+		return e
+	}
+	now := time.Now().UTC().UnixNano()
+	res, e := tx.ExecContext(ctx, `UPDATE tickets SET status=?,updated_at=? WHERE id=?`, status, now, id)
 	if e != nil {
 		return e
 	}
@@ -108,7 +123,12 @@ func (r Tickets) SetStatus(ctx context.Context, id int64, status string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if current != status && status == "closed" && assigned.Valid {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO ticket_status_events(ticket_id,organization_id,status,assigned_agent_id,changed_at) VALUES(?,?,'closed',?,?)`, id, orgID, assigned.Int64, now); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
 }
 func (r Tickets) Assign(ctx context.Context, id int64, agentID *int64) error {
 	res, e := r.DB.ExecContext(ctx, `UPDATE tickets SET assigned_agent_id=?,updated_at=? WHERE id=?`, agentID, time.Now().UTC().UnixNano(), id)
@@ -192,6 +212,41 @@ func (r Tickets) Counts(ctx context.Context, orgID *int64, creatorID *int64) (ma
 			return nil, e
 		}
 		out[status] = n
+	}
+	return out, rows.Err()
+}
+
+func (r Tickets) MonthlySummary(ctx context.Context, start, end time.Time, orgID, creatorID *int64) ([]models.AgentMonthlySummary, error) {
+	openedWhere := []string{"assigned_agent_id IS NOT NULL", "created_at>=?", "created_at<?"}
+	openedArgs := []any{start.UTC().UnixNano(), end.UTC().UnixNano()}
+	closedWhere := []string{"e.assigned_agent_id IS NOT NULL", "e.status='closed'", "e.changed_at>=?", "e.changed_at<?"}
+	closedArgs := []any{start.UTC().UnixNano(), end.UTC().UnixNano()}
+	if orgID != nil {
+		openedWhere = append(openedWhere, "organization_id=?")
+		openedArgs = append(openedArgs, *orgID)
+		closedWhere = append(closedWhere, "e.organization_id=?")
+		closedArgs = append(closedArgs, *orgID)
+	}
+	if creatorID != nil {
+		openedWhere = append(openedWhere, "created_by=?")
+		openedArgs = append(openedArgs, *creatorID)
+		closedWhere = append(closedWhere, "t.created_by=?")
+		closedArgs = append(closedArgs, *creatorID)
+	}
+	args := append(openedArgs, closedArgs...)
+	q := `WITH activity AS (SELECT assigned_agent_id AS agent_id,COUNT(*) AS opened,0 AS closed FROM tickets WHERE ` + strings.Join(openedWhere, " AND ") + ` GROUP BY assigned_agent_id UNION ALL SELECT e.assigned_agent_id AS agent_id,0 AS opened,COUNT(DISTINCT e.ticket_id) AS closed FROM ticket_status_events e JOIN tickets t ON t.id=e.ticket_id WHERE ` + strings.Join(closedWhere, " AND ") + ` GROUP BY e.assigned_agent_id) SELECT u.id,u.email,u.name,SUM(activity.opened),SUM(activity.closed) FROM activity JOIN users u ON u.id=activity.agent_id GROUP BY u.id,u.email,u.name ORDER BY u.name,u.id`
+	rows, e := r.DB.QueryContext(ctx, q, args...)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []models.AgentMonthlySummary{}
+	for rows.Next() {
+		var item models.AgentMonthlySummary
+		if e = rows.Scan(&item.AgentID, &item.Email, &item.Name, &item.Opened, &item.Closed); e != nil {
+			return nil, e
+		}
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }
