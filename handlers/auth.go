@@ -2,14 +2,21 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"ticketflow/models"
+	"ticketflow/repositories"
 	"ticketflow/services"
 )
 
@@ -129,7 +136,8 @@ func (a Auth) WebPage(name string) http.HandlerFunc {
 			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if e := a.Templates.ExecuteTemplate(w, name, nil); e != nil {
+		csrf := SetCSRFToken(w, a.SecureCookie)
+		if e := a.Templates.ExecuteTemplate(w, name, map[string]string{"CSRF": csrf}); e != nil {
 			http.Error(w, "Error interno", 500)
 		}
 	}
@@ -139,7 +147,302 @@ func (a Auth) WebReset(w http.ResponseWriter, r *http.Request) {
 		a.Reset(w, r)
 		return
 	}
-	a.Templates.ExecuteTemplate(w, "reset", nil)
+	csrf := SetCSRFToken(w, a.SecureCookie)
+	a.Templates.ExecuteTemplate(w, "reset", map[string]string{"CSRF": csrf})
+}
+
+type OrganizationService interface {
+	CreateOrganization(context.Context, models.User, string) (models.Organization, error)
+	ListOrganizations(context.Context, models.User) ([]models.Organization, error)
+	DeactivateOrganization(context.Context, models.User, int64) error
+	ListOrganizationUsers(context.Context, models.User, int64) ([]models.User, error)
+	InviteUser(context.Context, models.User, int64, string, string, string) (string, error)
+	AcceptInvitation(context.Context, string, string, string) (models.User, error)
+	ChangeRole(context.Context, models.User, int64, int64, string) error
+	SetUserActive(context.Context, models.User, int64, int64, bool) error
+}
+
+func (a Auth) orgService() OrganizationService { s, _ := a.Service.(OrganizationService); return s }
+func (a Auth) Organizations(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.current(w, r)
+	if !ok {
+		return
+	}
+	svc := a.orgService()
+	if svc == nil {
+		writeError(w, 500, "Servicio no disponible")
+		return
+	}
+	if r.Method == http.MethodGet {
+		out, e := svc.ListOrganizations(r.Context(), u)
+		if e != nil {
+			writeServiceError(w, e)
+			return
+		}
+		writeJSON(w, 200, out)
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	o, e := svc.CreateOrganization(r.Context(), u, in.Name)
+	if e != nil {
+		writeServiceError(w, e)
+		return
+	}
+	writeJSON(w, 201, o)
+}
+func (a Auth) DeactivateOrganization(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.current(w, r)
+	if !ok {
+		return
+	}
+	id, e := pathID(r, "orgID")
+	if e != nil {
+		writeError(w, 404, "No encontrado")
+		return
+	}
+	if e = a.orgService().DeactivateOrganization(r.Context(), u, id); e != nil {
+		writeServiceError(w, e)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+func (a Auth) OrganizationUsers(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.current(w, r)
+	if !ok {
+		return
+	}
+	id, e := pathID(r, "orgID")
+	if e != nil {
+		writeError(w, 404, "No encontrado")
+		return
+	}
+	out, e := a.orgService().ListOrganizationUsers(r.Context(), u, id)
+	if e != nil {
+		writeServiceError(w, e)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+func (a Auth) InviteUser(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.current(w, r)
+	if !ok {
+		return
+	}
+	id, e := pathID(r, "orgID")
+	if e != nil {
+		writeError(w, 404, "No encontrado")
+		return
+	}
+	var in struct {
+		Email string `json:"email"`
+		Role  string `json:"role"`
+	}
+	if !decodeStrict(w, r, &in) {
+		return
+	}
+	base := os.Getenv("PUBLIC_URL")
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	link, e := a.orgService().InviteUser(r.Context(), u, id, in.Email, in.Role, base)
+	if e != nil {
+		writeServiceError(w, e)
+		return
+	}
+	writeJSON(w, 201, map[string]string{"message": "Invitación enviada", "link": link})
+}
+func (a Auth) ChangeUserRole(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.current(w, r)
+	if !ok {
+		return
+	}
+	orgID, e := pathID(r, "orgID")
+	if e != nil {
+		writeError(w, 404, "No encontrado")
+		return
+	}
+	userID, e := pathID(r, "userID")
+	if e != nil {
+		writeError(w, 404, "No encontrado")
+		return
+	}
+	var in struct {
+		Role string `json:"role"`
+	}
+	if !decodeStrict(w, r, &in) {
+		return
+	}
+	if e = a.orgService().ChangeRole(r.Context(), u, orgID, userID, in.Role); e != nil {
+		writeServiceError(w, e)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"message": "Rol actualizado"})
+}
+func (a Auth) SetUserActive(w http.ResponseWriter, r *http.Request, active bool) {
+	u, ok := a.current(w, r)
+	if !ok {
+		return
+	}
+	orgID, e := pathID(r, "orgID")
+	if e != nil {
+		writeError(w, 404, "No encontrado")
+		return
+	}
+	userID, e := pathID(r, "userID")
+	if e != nil {
+		writeError(w, 404, "No encontrado")
+		return
+	}
+	if e = a.orgService().SetUserActive(r.Context(), u, orgID, userID, active); e != nil {
+		writeServiceError(w, e)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"message": "Estado actualizado"})
+}
+func (a Auth) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		csrf := SetCSRFToken(w, a.SecureCookie)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = a.Templates.ExecuteTemplate(w, "accept_invitation", map[string]string{"CSRF": csrf, "Token": r.URL.Query().Get("token")})
+		return
+	}
+	var in struct {
+		Token    string `json:"token"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
+	}
+	if !decodeStrict(w, r, &in) {
+		return
+	}
+	u, e := a.orgService().AcceptInvitation(r.Context(), in.Token, in.Name, in.Password)
+	if e != nil {
+		writeServiceError(w, e)
+		return
+	}
+	writeJSON(w, 201, u)
+}
+func (a Auth) PanelUsers(w http.ResponseWriter, r *http.Request) {
+	u, e := a.Service.Authenticate(r.Context(), token(r))
+	if e != nil {
+		http.Redirect(w, r, "/app/login", http.StatusSeeOther)
+		return
+	}
+	var id int64
+	if raw := r.URL.Query().Get("organization_id"); raw != "" {
+		id, e = strconv.ParseInt(raw, 10, 64)
+		if e != nil || id < 1 {
+			http.NotFound(w, r)
+			return
+		}
+	} else if u.OrganizationID != nil {
+		id = *u.OrganizationID
+	}
+	var orgs []models.Organization
+	if u.Role == services.RoleGlobalAdmin {
+		orgs, e = a.orgService().ListOrganizations(r.Context(), u)
+		if e != nil {
+			writeServiceError(w, e)
+			return
+		}
+		if id == 0 {
+			csrf := SetCSRFToken(w, a.SecureCookie)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_ = a.Templates.ExecuteTemplate(w, "users", map[string]any{"CSRF": csrf, "Organizations": orgs})
+			return
+		}
+	}
+	if id == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	users, e := a.orgService().ListOrganizationUsers(r.Context(), u, id)
+	if e != nil {
+		if errors.Is(e, repositories.ErrNotFound) {
+			http.NotFound(w, r)
+		} else {
+			http.Error(w, "Error interno", 500)
+		}
+		return
+	}
+	csrf := SetCSRFToken(w, a.SecureCookie)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = a.Templates.ExecuteTemplate(w, "users", map[string]any{"CSRF": csrf, "OrgID": id, "Users": users, "Organizations": orgs})
+}
+func (a Auth) PanelInvite(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.current(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		OrganizationID int64  `json:"organization_id"`
+		Email          string `json:"email"`
+		Role           string `json:"role"`
+	}
+	if !decodeStrict(w, r, &in) {
+		return
+	}
+	base := os.Getenv("PUBLIC_URL")
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	_, e := a.orgService().InviteUser(r.Context(), u, in.OrganizationID, in.Email, in.Role, base)
+	if e != nil {
+		writeServiceError(w, e)
+		return
+	}
+	writeJSON(w, 201, map[string]string{"message": "Invitación enviada"})
+}
+func SetCSRFToken(w http.ResponseWriter, secure bool) string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	v := base64.RawURLEncoding.EncodeToString(b)
+	http.SetCookie(w, &http.Cookie{Name: "ticketflow_csrf", Value: v, Path: "/app", HttpOnly: false, Secure: secure, SameSite: http.SameSiteStrictMode})
+	return v
+}
+func CSRFMiddleware(secure bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			c, e := r.Cookie("ticketflow_csrf")
+			got := r.Header.Get("X-CSRF-Token")
+			if got == "" {
+				_ = r.ParseForm()
+				got = r.FormValue("_csrf")
+			}
+			if e != nil || got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(c.Value)) != 1 {
+				http.Error(w, "Solicitud CSRF inválida", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if e := d.Decode(v); e != nil {
+		writeError(w, 400, "Solicitud inválida")
+		return false
+	}
+	return true
+}
+func pathID(r *http.Request, key string) (int64, error) {
+	return strconv.ParseInt(r.PathValue(key), 10, 64)
+}
+func writeServiceError(w http.ResponseWriter, e error) {
+	switch {
+	case errors.Is(e, repositories.ErrNotFound):
+		writeError(w, 404, "No encontrado")
+	case errors.Is(e, services.ErrForbidden):
+		writeError(w, 403, "Permiso denegado")
+	default:
+		writeError(w, 400, "Solicitud inválida")
+	}
 }
 func token(r *http.Request) string {
 	if c, e := r.Cookie("ticketflow_session"); e == nil {

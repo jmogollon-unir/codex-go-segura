@@ -1,6 +1,6 @@
 # TicketFlow
 
-TicketFlow es una plataforma de gestión de incidencias multi organización. Este primer módulo implementa cuentas, sesiones y recuperación de contraseña con API JSON y páginas web renderizadas por el servidor.
+TicketFlow es una plataforma de gestión de incidencias multi organización. Los módulos implementados cubren autenticación, sesiones, organizaciones, usuarios y roles con API JSON y páginas web renderizadas por el servidor.
 
 ## Requisitos
 
@@ -27,6 +27,10 @@ Variables de entorno:
 | `TOKEN_TTL` | `24h` | Vigencia del token de acceso; acepta duraciones de Go |
 | `RECOVERY_TTL` | `15m` | Vigencia del código de recuperación |
 | `COOKIE_SECURE` | `true` | Activa el atributo Secure de la cookie del panel; use `false` solo en desarrollo HTTP local |
+| `BOOTSTRAP_ADMIN_EMAIL` | — | Correo del administrador global inicial; configúrelo junto con la contraseña |
+| `BOOTSTRAP_ADMIN_PASSWORD` | — | Contraseña segura para el administrador global inicial |
+| `BOOTSTRAP_ADMIN_NAME` | `Administrador global` | Nombre del administrador inicial |
+| `PUBLIC_URL` | `http://localhost:8080` | URL pública base para construir enlaces de invitación |
 
 ## Rutas
 
@@ -38,12 +42,21 @@ API REST en `/api/v1`:
 - `GET /me`: consulta el usuario actual con Bearer o cookie.
 - `POST /recovery`: `{ "email" }`; responde con un mensaje que no revela si existe.
 - `POST /reset-password`: `{ "email", "code", "password" }`
+- `GET, POST /organizations`: lista y crea organizaciones; solo administrador global.
+- `DELETE /organizations/{orgID}`: desactiva organización; solo administrador global.
+- `GET /organizations/{orgID}/users`: lista miembros con permisos globales o de organización.
+- `POST /organizations/{orgID}/invitations`: `{ "email", "role" }`; envía un enlace de invitación de un solo uso y válido por 24 horas.
+- `POST /invitations/accept`: `{ "token", "name", "password" }` consume una invitación.
+- `PATCH /organizations/{orgID}/users/{userID}/role`: `{ "role" }`; acepta solo los roles permitidos por el actor.
+- `POST /organizations/{orgID}/users/{userID}/deactivate` y `/reactivate`: cambia el estado y revoca sesiones cuando desactiva.
 
-Panel SSR: `/app/register`, `/app/login`, `/app/recovery` y `/app/reset`. El inicio de sesión del panel establece la cookie `HttpOnly`, `Secure` configurable y `SameSite=Lax`.
+Los endpoints autenticados aceptan `Authorization: Bearer <access_token>`. Los roles son `global_admin`, `organization_admin`, `support_agent` y `customer`. El registro público crea clientes sin organización; un administrador global inicial se provisiona mediante las variables de entorno `BOOTSTRAP_ADMIN_*`. Los administradores de organización solo pueden consultar y gestionar miembros de su propia organización; una discrepancia de pertenencia responde 404.
+
+Panel SSR: `/app/register`, `/app/login`, `/app/recovery`, `/app/reset`, `/app/users` y `/app/accept-invitation`. El inicio de sesión del panel establece la cookie `HttpOnly`, `Secure` configurable y `SameSite=Lax`. Los POST bajo `/app/` validan un token CSRF de doble envío con comparación en tiempo constante; los formularios del panel envían el token en `X-CSRF-Token`.
 
 ## Seguridad y pruebas
 
-Se normalizan correos, se exige una contraseña de al menos 12 caracteres con mayúscula, minúscula, número y símbolo, y se ofrece un error genérico ante credenciales erróneas. Se permiten hasta cinco intentos por correo e IP en una ventana de 15 minutos. Los tokens y códigos se generan con `crypto/rand`; SQLite almacena únicamente hashes de los tokens y códigos. Los códigos tienen vencimiento, comparación en tiempo constante y consumo único. La interfaz `Mailer` tiene implementación `MemoryMailer` para inspeccionar mensajes en pruebas sin enviar correo externo.
+Se normalizan correos, se exige una contraseña de al menos 12 caracteres con mayúscula, minúscula, número y símbolo, y se ofrece un error genérico ante credenciales erróneas. Se permiten hasta cinco intentos por correo e IP en una ventana de 15 minutos. Los tokens de sesión y de invitación se generan con `crypto/rand`; SQLite almacena únicamente sus hashes. Invitaciones y códigos de recuperación caducan y solo se consumen una vez. La interfaz `Mailer` tiene implementación `MemoryMailer` para inspeccionar mensajes en pruebas sin enviar correo externo. El servidor comprueba roles y pertenencia organizacional; los cambios de rol usan una lista blanca estricta y rechazan campos adicionales.
 
 Ejecutar pruebas:
 
@@ -51,4 +64,4 @@ Ejecutar pruebas:
 go test ./...
 ```
 
-La base es deliberadamente efímera y se crea en cada arranque. Los módulos siguientes pueden ampliar este esquema con organizaciones, roles e incidencias.
+La base es deliberadamente efímera y se crea en cada arranque.

@@ -51,6 +51,19 @@ func main() {
 	}
 	mailer := &services.MemoryMailer{}
 	svc := services.NewAuth(repo, mailer, durationEnv("TOKEN_TTL", 24*time.Hour), durationEnv("RECOVERY_TTL", 15*time.Minute))
+	adminEmail, adminPassword := os.Getenv("BOOTSTRAP_ADMIN_EMAIL"), os.Getenv("BOOTSTRAP_ADMIN_PASSWORD")
+	if adminEmail != "" || adminPassword != "" {
+		if adminEmail == "" || adminPassword == "" {
+			log.Fatal("BOOTSTRAP_ADMIN_EMAIL y BOOTSTRAP_ADMIN_PASSWORD deben configurarse juntos")
+		}
+		name := os.Getenv("BOOTSTRAP_ADMIN_NAME")
+		if name == "" {
+			name = "Administrador global"
+		}
+		if e = svc.BootstrapGlobalAdmin(context.Background(), adminEmail, name, adminPassword); e != nil {
+			log.Fatal(e)
+		}
+	}
 	tmpl, e := template.ParseGlob("templates/*.html")
 	if e != nil {
 		log.Fatal(e)
@@ -64,19 +77,36 @@ func main() {
 	mux.HandleFunc("GET /api/v1/me", h.Me)
 	mux.HandleFunc("POST /api/v1/recovery", h.Recovery)
 	mux.HandleFunc("POST /api/v1/reset-password", h.Reset)
+	mux.HandleFunc("GET /api/v1/organizations", h.Organizations)
+	mux.HandleFunc("POST /api/v1/organizations", h.Organizations)
+	mux.HandleFunc("DELETE /api/v1/organizations/{orgID}", h.DeactivateOrganization)
+	mux.HandleFunc("GET /api/v1/organizations/{orgID}/users", h.OrganizationUsers)
+	mux.HandleFunc("POST /api/v1/organizations/{orgID}/invitations", h.InviteUser)
+	mux.HandleFunc("POST /api/v1/invitations/accept", h.AcceptInvitation)
+	mux.HandleFunc("PATCH /api/v1/organizations/{orgID}/users/{userID}/role", h.ChangeUserRole)
+	mux.HandleFunc("POST /api/v1/organizations/{orgID}/users/{userID}/deactivate", func(w http.ResponseWriter, r *http.Request) { h.SetUserActive(w, r, false) })
+	mux.HandleFunc("POST /api/v1/organizations/{orgID}/users/{userID}/reactivate", func(w http.ResponseWriter, r *http.Request) { h.SetUserActive(w, r, true) })
 	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/app/login", http.StatusSeeOther) })
 	mux.HandleFunc("GET /app/login", h.WebPage("login"))
 	mux.HandleFunc("GET /app/register", h.WebPage("register"))
 	mux.HandleFunc("GET /app/recovery", h.WebPage("recovery"))
 	mux.HandleFunc("GET /app/reset", h.WebReset)
+	mux.HandleFunc("POST /app/register", h.Register)
+	mux.HandleFunc("POST /app/recovery", h.Recovery)
+	mux.HandleFunc("POST /app/reset", h.WebReset)
+	mux.HandleFunc("POST /app/invitations", h.PanelInvite)
+	mux.HandleFunc("GET /app/users", h.PanelUsers)
+	mux.HandleFunc("POST /app/accept-invitation", h.AcceptInvitation)
+	mux.HandleFunc("GET /app/accept-invitation", h.AcceptInvitation)
 	mux.HandleFunc("GET /app/me", func(w http.ResponseWriter, r *http.Request) {
 		u, e := svc.Authenticate(r.Context(), cookie(r))
 		if e != nil {
 			http.Redirect(w, r, "/app/login", http.StatusSeeOther)
 			return
 		}
+		csrf := handlers.SetCSRFToken(w, h.SecureCookie)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte("<!doctype html><html lang=\"es\"><meta charset=\"utf-8\"><h1>Hola, " + template.HTMLEscapeString(u.Name) + "</h1><form method=\"post\" action=\"/app/logout\"><button>Salir</button></form></html>"))
+		_, _ = w.Write([]byte("<!doctype html><html lang=\"es\"><meta charset=\"utf-8\"><h1>Hola, " + template.HTMLEscapeString(u.Name) + "</h1><a href=\"/app/users\">Usuarios</a><form method=\"post\" action=\"/app/logout\"><input type=\"hidden\" name=\"_csrf\" value=\"" + template.HTMLEscapeString(csrf) + "\"><button>Salir</button></form></html>"))
 	})
 	mux.HandleFunc("POST /app/logout", func(w http.ResponseWriter, r *http.Request) {
 		_ = svc.Logout(r.Context(), cookie(r))
@@ -88,7 +118,7 @@ func main() {
 		addr = ":8080"
 	}
 	log.Printf("TicketFlow escuchando en %s", addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	log.Fatal(http.ListenAndServe(addr, handlers.CSRFMiddleware(h.SecureCookie, mux)))
 }
 func cookie(r *http.Request) string {
 	c, e := r.Cookie("ticketflow_session")
